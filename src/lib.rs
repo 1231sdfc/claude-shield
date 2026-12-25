@@ -1,0 +1,14 @@
+pub mod adapters;
+pub mod claude_desktop;
+pub mod config;
+pub mod daemon;
+pub mod env_sanitize;
+pub mod geoip;
+pub mod job;
+pub mod os_audit;
+pub mod preflight;
+pub mod runner;
+pub mod settings_patch;
+pub mod tui;
+pub mod watchdog;
+pub mod wfp;

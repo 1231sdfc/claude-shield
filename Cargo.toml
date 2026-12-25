@@ -1,0 +1,59 @@
+[package]
+name = "claude-shield"
+version = "0.1.0"
+edition = "2024"
+description = "Windows WFP network-isolation, Job Object custody, background daemon, and privacy supervisor for Claude Desktop & Claude Code"
+license = "MIT"
+
+[lib]
+name = "claude_shield"
+path = "src/lib.rs"
+
+[[bin]]
+name = "claude-shield"
+path = "src/main.rs"
+
+[[bin]]
+name = "claude-shield-daemon"
+path = "src/bin/daemon_main.rs"
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.6", features = ["derive"] }
+crossterm = "0.29"
+dirs = "7.0"
+ipnet = { version = "2.12", features = ["serde"] }
+ratatui = "0.30"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "socks", "charset", "http2"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "process", "fs"] }
+toml = "1.2"
+uuid = { version = "1.30", features = ["v4", "serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Isolation",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Registry",
+    "Win32_System_Rpc",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

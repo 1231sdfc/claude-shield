@@ -1,0 +1,10 @@
+/target
+config.toml
+/geoip
+*.log
+*.log.prev
+*.bak
+*.lnk
+*.zip
+.DS_Store
+Thumbs.db

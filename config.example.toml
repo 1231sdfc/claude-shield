@@ -1,0 +1,115 @@
+# claude-shield configuration example
+# Copy to config.toml or run: claude-shield --init-config
+
+# Target location / timezone preset:
+#   "europe-berlin" | "europe-amsterdam" | "america-new-york" | "custom"
+preset = "europe-berlin"
+
+# Custom preset overrides (used when preset = "custom", or to override specific fields)
+[profile]
+# timezone = "Europe/Berlin"
+# locale = "en_US.UTF-8"
+# country_code = "DE"
+# time_format = "24-hour"
+# Clean neutral values passed inside the sanitized child environment block
+# (does not modify OS registry or WMI identity)
+computer_name = "WORKSTATION"
+username = "dev"
+user_domain = "WORKGROUP"
+git_author_name = "Developer"
+git_author_email = "dev@users.noreply.local"
+# Optional path to an isolated browser executable for /login OAuth flows
+browser_path = ""
+
+[claude]
+# Executable to launch (resolved via PATH if bare name)
+executable = "claude"
+extra_args = []
+# Auto-patch ~/.claude/settings.json before launch (writes a .bak backup first)
+auto_patch_settings = true
+# Path override for settings.json (defaults to ~/.claude/settings.json)
+# settings_path = ""
+skip_web_fetch_preflight = true
+# Official Claude Code privacy/telemetry opt-out environment variables
+disable_nonessential_traffic = true
+disable_telemetry = true
+do_not_track = true
+disable_error_reporting = true
+disable_feedback_command = true
+disable_feedback_survey = true
+disable_autoupdater = true
+disable_bug_command = true
+
+[network]
+# "tun" (Mode A: strict VPN/TUN interface binding) or "proxy" (Mode B: local SOCKS5/HTTP proxy)
+mode = "tun"
+
+# Mode A settings (TUN / VPN adapter — match by alias, description substring, or GUID)
+adapter_match = "WireGuard"
+# Optional explicit DNS servers allowed on port 53 in TUN mode (if empty, auto-detected from adapter)
+allowed_dns = []
+# Whether the TUN adapter carries IPv6. If false, all non-loopback IPv6 egress is blocked.
+tunnel_supports_ipv6 = false
+
+# Mode B settings (Local proxy)
+proxy_url = "socks5h://127.0.0.1:10808"
+# Automatically upgrade socks5:// -> socks5h:// to avoid local DNS resolution leaks
+force_remote_dns_socks = true
+no_proxy = "localhost,127.0.0.1,::1"
+
+# Additional executables to lock down in WFP alongside claude.exe, node.exe, git.exe, shells
+extra_locked_executables = []
+
+[security]
+# Hard country egress block enforced by pre-flight check AND WFP CIDR rules (when zone files exist)
+blocked_countries = ["RU", "BY"]
+# Directory containing IPv4/IPv6 CIDR zone files (e.g., ru.zone, by.zone, ru_v6.zone, by_v6.zone)
+geoip_dir = "geoip"
+# Require at least one loaded CIDR zone file for each blocked country before launch (fail-closed)
+require_geoip_zones = false
+# Maximum number of CIDR filters to install in WFP (guards against BFE memory bloat on unaggregated lists)
+max_wfp_geo_filters = 12000
+
+# Pre-flight egress verification
+require_country_match = true
+# Warn prominently if exit IP appears to belong to a commercial datacenter/hosting ASN.
+# Set to false to abort launch on datacenter IPs.
+allow_datacenter_ip = true
+preflight_timeout_secs = 10
+# Minimum number of independent IP intelligence providers that must agree on non-blocked egress
+min_preflight_consensus = 2
+
+# Phase 2 defensive network leak hardening
+block_quic_udp_443 = true
+block_dot_853 = true
+block_doh_known_ips = true
+block_stun_webrtc = true
+block_local_discovery = true # LLMNR (5355), mDNS (5353), NetBIOS (137-139), SMB (445)
+block_ipv6_when_ipv4_only = true
+# Block outbound ICMPv4 (proto 1) / ICMPv6 (proto 58) side-channel leaks for supervised apps
+block_icmp_leaks = true
+# Block outbound TCP/22 in Proxy mode (prevents git over ssh:// from bypassing HTTP/SOCKS proxy)
+block_ssh_in_proxy_mode = true
+# Additional non-loopback TCP/UDP ports to block for supervised apps (optional)
+extra_blocked_ports = []
+# Kill switch behavior on watchdog event: terminate entire Job Object immediately
+kill_on_interface_change = true
+# Poll interval for fallback interface sanity check (ms), in addition to instant Win32 notifications
+watchdog_poll_ms = 2000
+# Hardening env flags for child Node.js and Git processes
+node_use_env_proxy = true
+isolate_git_config = true
+
+[desktop]
+# Protect Claude Desktop (MSIX/Store + Squirrel + helper EXEs + AppContainer Package SID)
+protect_claude_desktop = true
+package_families = ["Claude_pzs8sxrjxfjjc"]
+extra_desktop_dirs = []
+# Background daemon intervals (seconds)
+daemon_scan_secs = 5
+daemon_retry_secs = 5
+# Keep false for 24/7 background mode so unrelated PC cmd/powershell/git/python/node aren't blocked
+lock_global_toolchain_in_daemon = false
+# Electron/Chromium flags when launching via --launch-desktop
+electron_disable_quic = true
+electron_disable_webrtc_udp = true
