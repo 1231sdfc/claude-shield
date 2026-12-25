@@ -1,6 +1,6 @@
 [package]
 name = "claude-shield"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Windows WFP network-isolation, Job Object custody, background daemon, and privacy supervisor for Claude Desktop & Claude Code"
 license = "MIT"

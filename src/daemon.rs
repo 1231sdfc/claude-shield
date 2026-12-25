@@ -311,12 +311,14 @@ async fn daemon_loop(
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
-    let (cfg, loaded) = ShieldConfig::load_or_default(config_path)?;
+    let (mut cfg, loaded) = ShieldConfig::load_or_default(config_path)?;
+    let mut cfg_mtime = fs::metadata(config_path).and_then(|m| m.modified()).ok();
     append_log(&format!(
-        "Daemon started (pid={pid}, config={}, loaded={loaded}, elevated={}, mode={})",
+        "Daemon started (pid={pid}, config={}, loaded={loaded}, elevated={}, mode={}, preset={})",
         config_path.display(),
         is_process_elevated(),
-        cfg.network.mode
+        cfg.network.mode,
+        cfg.preset
     ));
     if !is_process_elevated() {
         bail!("Administrator privileges are required for background WFP protection.");
@@ -333,8 +335,10 @@ async fn daemon_loop(
         }
     }
 
-    let blocked_countries = cfg.normalized_blocked_countries();
-    let geo = GeoBlockList::load_from_dir(Path::new(&cfg.security.geoip_dir), &blocked_countries)?;
+    let mut geo = GeoBlockList::load_from_dir(
+        Path::new(&cfg.security.geoip_dir),
+        &cfg.normalized_blocked_countries(),
+    )?;
     if !geo.missing_countries.is_empty() {
         append_log(&format!(
             "WARN: GeoIP zone files missing for [{}]; pre-flight country check remains active",
@@ -412,34 +416,60 @@ async fn daemon_loop(
         }
     }
 
-    let retry = Duration::from_secs(cfg.desktop.daemon_retry_secs.max(2));
-    let scan = Duration::from_secs(cfg.desktop.daemon_scan_secs.max(2));
+    let mut last_wait_log = String::new();
 
     while !stop_check() {
+        // Hot-reload config.toml if modified on disk (e.g., user changed preset/adapter in TUI).
+        if maybe_reload_config(config_path, &mut cfg_mtime, &mut cfg, &mut geo) {
+            last_wait_log.clear();
+            status.mode = cfg.network.mode.to_string();
+            status.last_event = format!("reloaded config.toml (preset={})", cfg.preset);
+            status.updated_at = Utc::now().to_rfc3339();
+            write_status(&status);
+        }
+
+        let retry = Duration::from_secs(cfg.desktop.daemon_retry_secs.max(2));
+        let scan = Duration::from_secs(cfg.desktop.daemon_scan_secs.max(2));
+
         // Phase A: Acquire healthy route (adapter UP / proxy valid) and pass pre-flight gate.
         let route = resolve_active_route(&cfg);
         let (adapter_opt, proxy_opt, bind_ip, dns) = match route {
             Ok(r) => r,
             Err(reason) => {
+                let msg = format!("Waiting for route: {reason}");
                 status.state = "kill-switch".into();
                 status.last_event = format!("route unavailable: {reason}");
                 status.updated_at = Utc::now().to_rfc3339();
                 write_status(&status);
-                append_log(&format!("Waiting for route: {reason}"));
-                sleep_or_stop(retry, &stop_check).await;
+                if msg != last_wait_log {
+                    append_log(&msg);
+                    last_wait_log = msg;
+                }
+                sleep_or_stop_or_config(retry, config_path, cfg_mtime, &stop_check).await;
                 continue;
             }
         };
 
-        let pf = match run_preflight(&cfg, bind_ip, proxy_opt.as_ref()).await {
+        let pf_res = tokio::select! {
+            r = run_preflight(&cfg, bind_ip, proxy_opt.as_ref()) => Some(r),
+            _ = wait_until_stop(&stop_check) => None,
+        };
+        let Some(pf_res) = pf_res else {
+            break;
+        };
+        let pf = match pf_res {
             Ok(r) => r,
             Err(e) => {
+                let msg = format!("Pre-flight error: {e:#}");
                 status.state = "kill-switch".into();
                 status.last_event = format!("pre-flight error: {e:#}");
                 status.updated_at = Utc::now().to_rfc3339();
                 write_status(&status);
-                append_log(&format!("Pre-flight error: {e:#}"));
-                sleep_or_stop(retry, &stop_check).await;
+                if msg != last_wait_log {
+                    append_log(&msg);
+                    last_wait_log = msg;
+                }
+                sleep_or_stop_or_config(retry, config_path, cfg_mtime, &stop_check).await;
                 continue;
             }
         };
@@ -450,6 +480,7 @@ async fn daemon_loop(
             } else {
                 pf.failures.join("; ")
             };
+            let msg = format!("Pre-flight failed (staying fail-closed): {reason}");
             status.state = "kill-switch".into();
             status.exit_ip = pf.observed_ip.map(|i| i.to_string());
             status.exit_country = pf.observed_country.clone();
@@ -457,10 +488,14 @@ async fn daemon_loop(
             status.last_event = format!("pre-flight blocked: {reason}");
             status.updated_at = Utc::now().to_rfc3339();
             write_status(&status);
-            append_log(&format!("Pre-flight failed (staying fail-closed): {reason}"));
-            sleep_or_stop(retry, &stop_check).await;
+            if msg != last_wait_log {
+                append_log(&msg);
+                last_wait_log = msg;
+            }
+            sleep_or_stop_or_config(retry, config_path, cfg_mtime, &stop_check).await;
             continue;
         }
+        last_wait_log.clear();
 
         // Refresh app discovery right before installing active session.
         let (fresh_apps, fresh_pfns) = gather_protected_apps(&cfg);
@@ -484,7 +519,7 @@ async fn daemon_loop(
             }
             Err(e) => {
                 append_log(&format!("ERROR: WfpSession::install failed: {e:#}"));
-                sleep_or_stop(retry, &stop_check).await;
+                sleep_or_stop_or_config(retry, config_path, cfg_mtime, &stop_check).await;
                 continue;
             }
         }
@@ -515,7 +550,7 @@ async fn daemon_loop(
             status.package_sids_locked
         ));
 
-        // Phase B: Monitor watchdog + dynamic child discovery until route drops or stop signaled.
+        // Phase B: Monitor watchdog + dynamic child discovery + config hot-reload.
         let stop_wd = Arc::new(AtomicBool::new(false));
         let mut wd_rx = adapter_opt.as_ref().map(|ad| {
             spawn_interface_watchdog(
@@ -528,7 +563,12 @@ async fn daemon_loop(
         });
 
         let mut last_scan = std::time::Instant::now();
+        let mut config_changed = false;
         while !stop_check() {
+            if is_config_modified(config_path, cfg_mtime) {
+                config_changed = true;
+                break;
+            }
             if last_scan.elapsed() >= scan {
                 last_scan = std::time::Instant::now();
                 let mut added_any = false;
@@ -585,7 +625,9 @@ async fn daemon_loop(
         if stop_check() {
             break;
         }
-        sleep_or_stop(retry, &stop_check).await;
+        if !config_changed {
+            sleep_or_stop_or_config(retry, config_path, cfg_mtime, &stop_check).await;
+        }
     }
 
     status.running = false;
@@ -603,10 +645,70 @@ pub async fn run_daemon(_config_path: &Path) -> Result<()> {
     bail!("daemon mode is only supported on Windows")
 }
 
-async fn sleep_or_stop<F: Fn() -> bool>(dur: Duration, stop_check: &F) {
+fn is_config_modified(config_path: &Path, prev_mtime: Option<std::time::SystemTime>) -> bool {
+    let cur = fs::metadata(config_path).and_then(|m| m.modified()).ok();
+    cur != prev_mtime
+}
+
+fn maybe_reload_config(
+    config_path: &Path,
+    prev_mtime: &mut Option<std::time::SystemTime>,
+    cfg: &mut ShieldConfig,
+    geo: &mut GeoBlockList,
+) -> bool {
+    let cur = fs::metadata(config_path).and_then(|m| m.modified()).ok();
+    if cur == *prev_mtime {
+        return false;
+    }
+    *prev_mtime = cur;
+    match ShieldConfig::load_or_default(config_path) {
+        Ok((new_cfg, true)) => {
+            *cfg = new_cfg;
+            if let Ok(new_geo) = GeoBlockList::load_from_dir(
+                Path::new(&cfg.security.geoip_dir),
+                &cfg.normalized_blocked_countries(),
+            ) {
+                *geo = new_geo;
+            }
+            if cfg.claude.auto_patch_settings {
+                let _ = patch_settings(cfg);
+            }
+            append_log(&format!(
+                "Reloaded updated {} (preset={}, mode={}, adapter={}, require_country_match={})",
+                config_path.display(),
+                cfg.preset,
+                cfg.network.mode,
+                cfg.network.adapter_match,
+                cfg.security.require_country_match
+            ));
+            true
+        }
+        Ok((_, false)) => false,
+        Err(e) => {
+            append_log(&format!(
+                "WARN: failed to reload modified {}; keeping previous config: {e:#}",
+                config_path.display()
+            ));
+            false
+        }
+    }
+}
+
+async fn wait_until_stop<F: Fn() -> bool>(stop_check: &F) {
+    while !stop_check() {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+async fn sleep_or_stop_or_config<F: Fn() -> bool>(
+    dur: Duration,
+    config_path: &Path,
+    prev_mtime: Option<std::time::SystemTime>,
+    stop_check: &F,
+) {
     let deadline = std::time::Instant::now() + dur;
     while std::time::Instant::now() < deadline {
-        if stop_check() {
+        if stop_check() || is_config_modified(config_path, prev_mtime) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;

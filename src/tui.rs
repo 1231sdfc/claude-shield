@@ -242,7 +242,10 @@ impl App {
 
     fn save_config(&mut self) {
         match self.cfg.save(&self.cfg_path) {
-            Ok(()) => self.log(format!("Saved config to {}", self.cfg_path.display())),
+            Ok(()) => self.log(format!(
+                "Saved config to {} (running daemon hot-reloads automatically)",
+                self.cfg_path.display()
+            )),
             Err(e) => self.log(format!("Save failed: {e:#}")),
         }
     }
